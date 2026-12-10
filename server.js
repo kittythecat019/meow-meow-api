@@ -5,7 +5,6 @@ require("dotenv").config();
 
 const express = require("express");
 const crypto = require("crypto");
-const fs = require("fs");
 const path = require("path");
 
 const app = express();
@@ -13,14 +12,9 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const GATEWAY_API_TOKEN = process.env.GATEWAY_API_TOKEN;
-
 const GROQ_URL = (
-  process.env.GROQ_BASE_URL ||
-  "https://api.groq.com/openai/v1"
+  process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1"
 ).replace(/\/+$/, "");
-
-const DATA_DIR = path.join(__dirname, "data");
-const DATA_FILE = path.join(DATA_DIR, "store.json");
 
 if (!ADMIN_PASSWORD || ADMIN_PASSWORD.length < 16) {
   throw new Error("ADMIN_PASSWORD must have at least 16 characters");
@@ -30,97 +24,55 @@ if (!GATEWAY_API_TOKEN || GATEWAY_API_TOKEN.length < 24) {
   throw new Error("GATEWAY_API_TOKEN must have at least 24 characters");
 }
 
+// ======================================
+// FIXED ENVIRONMENT API KEYS
+// ======================================
+
+let configuredKeys;
+
+try {
+  configuredKeys = JSON.parse(process.env.GROQ_API_KEYS || "[]");
+} catch {
+  throw new Error("GROQ_API_KEYS must be valid JSON");
+}
+
+if (!Array.isArray(configuredKeys) || configuredKeys.length === 0) {
+  throw new Error("GROQ_API_KEYS is empty. Add keys in Render Environment.");
+}
+
+const keys = configuredKeys.map((item, index) => {
+  if (!item || typeof item.api_key !== "string" || !item.api_key.trim()) {
+    throw new Error(`GROQ_API_KEYS item ${index + 1} has an invalid api_key`);
+  }
+
+  return {
+    id: Number(item.id) || index + 1,
+    label: String(item.label || `Groq Key ${index + 1}`).slice(0, 80),
+    api_key: item.api_key.trim(),
+    priority: Number.isFinite(Number(item.priority))
+      ? Number(item.priority)
+      : index + 1,
+
+    // Runtime state: resets when Render restarts.
+    enabled: item.enabled !== false,
+    status: "unknown",
+    lastError: null,
+    lastUsedAt: null,
+    cooldownUntil: null
+  };
+});
+
+keys.sort((a, b) => a.priority - b.priority || a.id - b.id);
+
+const logs = [];
+let nextLogId = 1;
+
 if (process.env.TRUST_PROXY === "1") {
   app.set("trust proxy", 1);
 }
 
 app.disable("x-powered-by");
 app.use(express.json({ limit: "2mb" }));
-
-// ======================================
-// JSON STORAGE
-// ======================================
-
-let store = {
-  keys: [],
-  logs: [],
-  nextKeyId: 1,
-  nextLogId: 1
-};
-
-let writeQueue = Promise.resolve();
-
-async function initStorage() {
-  await fs.promises.mkdir(DATA_DIR, { recursive: true });
-
-  if (!fs.existsSync(DATA_FILE)) {
-    await saveStore();
-    return;
-  }
-
-  try {
-    const content = await fs.promises.readFile(DATA_FILE, "utf8");
-    const parsed = JSON.parse(content);
-
-    store = {
-      keys: Array.isArray(parsed.keys) ? parsed.keys : [],
-      logs: Array.isArray(parsed.logs) ? parsed.logs : [],
-      nextKeyId: Number(parsed.nextKeyId) || 1,
-      nextLogId: Number(parsed.nextLogId) || 1
-    };
-
-    // Khôi phục bộ đếm ID nếu file cũ chưa có.
-    if (store.keys.length) {
-      store.nextKeyId = Math.max(
-        store.nextKeyId,
-        ...store.keys.map(k => Number(k.id) + 1)
-      );
-    }
-
-    if (store.logs.length) {
-      store.nextLogId = Math.max(
-        store.nextLogId,
-        ...store.logs.map(l => Number(l.id) + 1)
-      );
-    }
-
-    console.log("JSON storage loaded.");
-  } catch (error) {
-    console.error("Cannot read store.json:", error);
-    throw new Error(
-      "Dữ liệu JSON bị lỗi. Hãy sao lưu store.json trước khi sửa."
-    );
-  }
-}
-
-async function saveStore() {
-  const tempFile = DATA_FILE + ".tmp";
-
-  const content = JSON.stringify(store, null, 2);
-
-  await fs.promises.writeFile(tempFile, content, "utf8");
-  await fs.promises.rename(tempFile, DATA_FILE);
-}
-
-// Đảm bảo các thao tác ghi không ghi đè dữ liệu của nhau.
-function mutateStore(callback) {
-  const operation = writeQueue.then(async () => {
-    const result = callback(store);
-    await saveStore();
-    return result;
-  });
-
-  writeQueue = operation.catch(error => {
-    console.error("JSON storage write error:", error);
-  });
-
-  return operation;
-}
-
-async function readStore() {
-  await writeQueue;
-  return store;
-}
 
 // ======================================
 // AUTHENTICATION
@@ -132,10 +84,7 @@ function safeEqual(a, b) {
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));
 
-  return (
-    x.length === y.length &&
-    crypto.timingSafeEqual(x, y)
-  );
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
 function createToken() {
@@ -144,15 +93,11 @@ function createToken() {
 
 function adminAuth(req, res, next) {
   const header = req.headers.authorization || "";
-  const token = header.startsWith("Bearer ")
-    ? header.slice(7)
-    : "";
-
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   const expiry = sessions.get(token);
 
   if (!token || !expiry || expiry < Date.now()) {
     sessions.delete(token);
-
     return res.status(401).json({
       error: { message: "Unauthorized" }
     });
@@ -168,9 +113,7 @@ function gatewayAuth(req, res, next) {
 
   if (!safeEqual(token, GATEWAY_API_TOKEN)) {
     return res.status(401).json({
-      error: {
-        message: "Invalid Gateway API Token"
-      }
+      error: { message: "Invalid Gateway API Token" }
     });
   }
 
@@ -183,27 +126,45 @@ function gatewayAuth(req, res, next) {
 
 function maskKey(key) {
   if (key.length < 12) return "••••••••";
-
   return key.slice(0, 6) + "..." + key.slice(-4);
+}
+
+function addLog(key, status, outcome, detail = "") {
+  logs.unshift({
+    id: nextLogId++,
+    created_at: new Date().toISOString(),
+    key_id: key ? key.id : null,
+    label: key ? key.label : null,
+    status: status || null,
+    outcome,
+    detail: String(detail || "").slice(0, 500)
+  });
+
+  if (logs.length > 5000) logs.length = 5000;
+}
+
+function safeJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {
+      error: { message: text || "Unknown upstream error" }
+    };
+  }
 }
 
 function parseRetryTime(response) {
   const now = Date.now();
-
   const retryAfter = response.headers.get("retry-after");
 
   if (retryAfter) {
     const seconds = Number(retryAfter);
-
     if (Number.isFinite(seconds)) {
       return now + Math.max(1, seconds) * 1000;
     }
 
     const date = Date.parse(retryAfter);
-
-    if (Number.isFinite(date)) {
-      return Math.max(now + 1000, date);
-    }
+    if (Number.isFinite(date)) return Math.max(now + 1000, date);
   }
 
   const reset =
@@ -216,7 +177,6 @@ function parseRetryTime(response) {
     if (match) {
       const amount = Number(match[1]);
       const unit = (match[2] || "s").toLowerCase();
-
       const multiplier = {
         ms: 1,
         s: 1000,
@@ -231,78 +191,25 @@ function parseRetryTime(response) {
   return now + 60000;
 }
 
-function safeJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return {
-      error: {
-        message: text || "Unknown upstream error"
-      }
-    };
-  }
+function updateKey(key, status, error = null, cooldown = null) {
+  key.status = status;
+  key.lastError = error;
+  key.lastUsedAt = new Date().toISOString();
+  key.cooldownUntil = cooldown
+    ? new Date(cooldown).toISOString()
+    : null;
 }
 
 // ======================================
-// KEY MANAGEMENT
-// ======================================
-
-async function getKeys() {
-  const data = await readStore();
-
-  return data.keys
-    .filter(key => key.enabled)
-    .sort((a, b) => {
-      return a.priority - b.priority || a.id - b.id;
-    });
-}
-
-async function updateKey(id, status, error, cooldown) {
-  await mutateStore(data => {
-    const key = data.keys.find(k => k.id === Number(id));
-
-    if (!key) return;
-
-    key.last_status = status;
-    key.last_error = error || null;
-    key.last_used_at = new Date().toISOString();
-    key.cooldown_until = cooldown
-      ? new Date(cooldown).toISOString()
-      : null;
-  });
-}
-
-async function logRequest(id, status, outcome, detail) {
-  try {
-    await mutateStore(data => {
-      data.logs.unshift({
-        id: data.nextLogId++,
-        created_at: new Date().toISOString(),
-        key_id: id || null,
-        status: status || null,
-        outcome,
-        detail: String(detail || "").slice(0, 500)
-      });
-
-      // Chỉ giữ tối đa 5000 bản ghi.
-      if (data.logs.length > 5000) {
-        data.logs.length = 5000;
-      }
-    });
-  } catch (error) {
-    console.error("Log error:", error.message);
-  }
-}
-
-// ======================================
-// HEALTH CHECK
+// HEALTH
 // ======================================
 
 app.get("/health", (req, res) => {
   res.json({
     ok: true,
-    service: "Groq API Manager",
-    storage: "JSON"
+    service: "Meow Meow API",
+    storage: "Render Environment + Memory",
+    configuredKeys: keys.length
   });
 });
 
@@ -315,23 +222,15 @@ app.post("/admin/login", (req, res) => {
 
   if (!password || !safeEqual(password, ADMIN_PASSWORD)) {
     return res.status(401).json({
-      error: {
-        message: "Sai mật khẩu quản trị"
-      }
+      error: { message: "Sai mật khẩu quản trị" }
     });
   }
 
   const token = createToken();
 
-  sessions.set(
-    token,
-    Date.now() + 12 * 60 * 60 * 1000
-  );
+  sessions.set(token, Date.now() + 12 * 60 * 60 * 1000);
 
-  res.json({
-    token,
-    expiresIn: 43200
-  });
+  res.json({ token, expiresIn: 43200 });
 });
 
 app.post("/admin/logout", adminAuth, (req, res) => {
@@ -340,276 +239,117 @@ app.post("/admin/logout", adminAuth, (req, res) => {
 });
 
 // ======================================
-// GET API KEYS
+// ADMIN: READ-ONLY KEY LIST
 // ======================================
 
-app.get("/admin/keys", adminAuth, async (req, res, next) => {
-  try {
-    const data = await readStore();
-
-    const keys = [...data.keys].sort((a, b) => {
-      return a.priority - b.priority || a.id - b.id;
-    });
-
-    res.json(keys.map(key => ({
-      id: key.id,
-      label: key.label,
-      maskedKey: maskKey(key.api_key),
-      enabled: key.enabled,
-      priority: key.priority,
-      status: key.last_status,
-      lastError: key.last_error,
-      lastUsedAt: key.last_used_at,
-      cooldownUntil: key.cooldown_until
-    })));
-  } catch (error) {
-    next(error);
-  }
+app.get("/admin/keys", adminAuth, (req, res) => {
+  res.json(keys.map(key => ({
+    id: key.id,
+    label: key.label,
+    maskedKey: maskKey(key.api_key),
+    enabled: key.enabled,
+    priority: key.priority,
+    status: key.status,
+    lastError: key.lastError,
+    lastUsedAt: key.lastUsedAt,
+    cooldownUntil: key.cooldownUntil
+  })));
 });
 
-// ======================================
-// ADD API KEY
-// ======================================
-
-app.post("/admin/keys", adminAuth, async (req, res, next) => {
-  try {
-    const { label, apiKey, priority } = req.body || {};
-
-    if (
-      typeof apiKey !== "string" ||
-      !apiKey.trim()
-    ) {
-      return res.status(400).json({
-        error: "API Key không hợp lệ"
-      });
+// Credentials cannot be changed through the dashboard.
+app.post("/admin/keys", adminAuth, (req, res) => {
+  res.status(403).json({
+    error: {
+      message: "API Keys are fixed in Render Environment. Edit GROQ_API_KEYS there."
     }
-
-    const id = await mutateStore(data => {
-      const newId = data.nextKeyId++;
-
-      data.keys.push({
-        id: newId,
-        label: String(label || "Groq Key").trim().slice(0, 80),
-        api_key: apiKey.trim(),
-        enabled: true,
-        priority: Number.isFinite(Number(priority))
-          ? Number(priority)
-          : 1,
-        last_status: "unknown",
-        last_error: null,
-        last_used_at: null,
-        cooldown_until: null,
-        created_at: new Date().toISOString()
-      });
-
-      return newId;
-    });
-
-    res.json({
-      ok: true,
-      id
-    });
-  } catch (error) {
-    next(error);
-  }
+  });
 });
 
-// ======================================
-// EDIT API KEY
-// ======================================
-
-app.patch("/admin/keys/:id", adminAuth, async (req, res, next) => {
-  try {
-    const id = Number(req.params.id);
-
-    if (!Number.isSafeInteger(id)) {
-      return res.status(400).json({
-        error: "Invalid ID"
-      });
+app.patch("/admin/keys/:id", adminAuth, (req, res) => {
+  res.status(403).json({
+    error: {
+      message: "API Keys are read-only. Edit GROQ_API_KEYS in Render Environment."
     }
+  });
+});
 
-    const { enabled, label, priority, apiKey } = req.body || {};
-
-    const updated = await mutateStore(data => {
-      const key = data.keys.find(k => k.id === id);
-
-      if (!key) return false;
-
-      let changed = false;
-
-      if (typeof enabled === "boolean") {
-        key.enabled = enabled;
-        changed = true;
-      }
-
-      if (typeof label === "string") {
-        key.label = label.trim().slice(0, 80);
-        changed = true;
-      }
-
-      if (
-        priority !== undefined &&
-        Number.isFinite(Number(priority))
-      ) {
-        key.priority = Number(priority);
-        changed = true;
-      }
-
-      if (typeof apiKey === "string" && apiKey.trim()) {
-        key.api_key = apiKey.trim();
-        key.last_status = "unknown";
-        key.last_error = null;
-        key.cooldown_until = null;
-        changed = true;
-      }
-
-      return changed;
-    });
-
-    if (updated === false) {
-      const data = await readStore();
-      const exists = data.keys.some(k => k.id === id);
-
-      return res.status(exists ? 400 : 404).json({
-        error: exists
-          ? "Không có thay đổi"
-          : "Không tìm thấy API Key"
-      });
+app.delete("/admin/keys/:id", adminAuth, (req, res) => {
+  res.status(403).json({
+    error: {
+      message: "API Keys are read-only. Edit GROQ_API_KEYS in Render Environment."
     }
+  });
+});
 
-    res.json({ ok: true });
-  } catch (error) {
-    next(error);
+// Reset runtime cooldown manually.
+app.post("/admin/keys/:id/reset", adminAuth, (req, res) => {
+  const key = keys.find(item => item.id === Number(req.params.id));
+
+  if (!key) {
+    return res.status(404).json({ error: "Không tìm thấy Key" });
   }
+
+  key.cooldownUntil = null;
+  key.status = key.enabled ? "ready" : "invalid";
+  key.lastError = null;
+
+  res.json({ ok: true });
 });
 
 // ======================================
-// DELETE API KEY
+// ADMIN: STATISTICS
 // ======================================
 
-app.delete("/admin/keys/:id", adminAuth, async (req, res, next) => {
-  try {
-    const id = Number(req.params.id);
+app.get("/admin/stats", adminAuth, (req, res) => {
+  const now = Date.now();
+  const yesterday = now - 24 * 60 * 60 * 1000;
 
-    await mutateStore(data => {
-      data.keys = data.keys.filter(k => k.id !== id);
-    });
+  const enabled = keys.filter(key => key.enabled);
 
-    res.json({ ok: true });
-  } catch (error) {
-    next(error);
-  }
+  const ready = enabled.filter(key =>
+    !key.cooldownUntil || Date.parse(key.cooldownUntil) <= now
+  );
+
+  const limited = enabled.filter(key =>
+    key.cooldownUntil && Date.parse(key.cooldownUntil) > now
+  );
+
+  const recent = logs.filter(log =>
+    Date.parse(log.created_at) > yesterday
+  );
+
+  const successes = recent.filter(log =>
+    log.outcome === "success"
+  ).length;
+
+  res.json({
+    keys: {
+      total: keys.length,
+      enabled: enabled.length,
+      ready: ready.length,
+      limited: limited.length
+    },
+    last24h: {
+      requests: recent.length,
+      successes,
+      failures: recent.length - successes
+    }
+  });
 });
 
 // ======================================
-// RESET COOLDOWN
+// ADMIN: REQUEST HISTORY
 // ======================================
 
-app.post("/admin/keys/:id/reset", adminAuth, async (req, res, next) => {
-  try {
-    const id = Number(req.params.id);
-
-    await mutateStore(data => {
-      const key = data.keys.find(k => k.id === id);
-
-      if (key) {
-        key.cooldown_until = null;
-        key.last_status = "ready";
-        key.last_error = null;
-      }
-    });
-
-    res.json({ ok: true });
-  } catch (error) {
-    next(error);
-  }
+app.get("/admin/logs", adminAuth, (req, res) => {
+  res.json(logs.slice(0, 100));
 });
 
 // ======================================
-// STATISTICS
+// GROQ ROTATION ENGINE
 // ======================================
 
-app.get("/admin/stats", adminAuth, async (req, res, next) => {
-  try {
-    const data = await readStore();
-    const now = Date.now();
-    const yesterday = now - 24 * 60 * 60 * 1000;
-
-    const total = data.keys.length;
-    const enabled = data.keys.filter(k => k.enabled);
-
-    const ready = enabled.filter(k => {
-      return (
-        !k.cooldown_until ||
-        new Date(k.cooldown_until).getTime() <= now
-      );
-    });
-
-    const limited = enabled.filter(k => {
-      return (
-        k.cooldown_until &&
-        new Date(k.cooldown_until).getTime() > now
-      );
-    });
-
-    const recentLogs = data.logs.filter(log => {
-      return new Date(log.created_at).getTime() > yesterday;
-    });
-
-    const successes = recentLogs.filter(
-      log => log.outcome === "success"
-    ).length;
-
-    res.json({
-      keys: {
-        total,
-        enabled: enabled.length,
-        ready: ready.length,
-        limited: limited.length
-      },
-      last24h: {
-        requests: recentLogs.length,
-        successes,
-        failures: recentLogs.length - successes
-      }
-    });
-  } catch (error) {
-    next(error);
-  }
-});
-
-// ======================================
-// REQUEST HISTORY
-// ======================================
-
-app.get("/admin/logs", adminAuth, async (req, res, next) => {
-  try {
-    const data = await readStore();
-
-    const logs = data.logs.slice(0, 100).map(log => {
-      const key = data.keys.find(k => k.id === log.key_id);
-
-      return {
-        id: log.id,
-        created_at: log.created_at,
-        status: log.status,
-        outcome: log.outcome,
-        detail: log.detail,
-        label: key ? key.label : null
-      };
-    });
-
-    res.json(logs);
-  } catch (error) {
-    next(error);
-  }
-});
-
-// ======================================
-// GROQ API ROTATION ENGINE
-// ======================================
-
-app.post("/v1/chat/completions", gatewayAuth, async (req, res, next) => {
+app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
   if (req.body?.stream === true) {
     return res.status(400).json({
       error: {
@@ -618,121 +358,57 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res, next) => {
     });
   }
 
-  let keys;
+  const enabledKeys = keys.filter(key => key.enabled);
 
-  try {
-    keys = await getKeys();
-  } catch (error) {
-    return next(error);
-  }
-
-  if (!keys.length) {
+  if (!enabledKeys.length) {
     return res.status(503).json({
-      error: {
-        message: "Chưa có API Key Groq nào được cấu hình."
-      }
+      error: { message: "Không có Groq API Key đang bật." }
     });
   }
 
   const now = Date.now();
 
-  const available = keys.filter(key => {
-    return (
-      !key.cooldown_until ||
-      new Date(key.cooldown_until).getTime() <= now
-    );
-  });
+  const available = enabledKeys.filter(key =>
+    !key.cooldownUntil || Date.parse(key.cooldownUntil) <= now
+  );
 
   if (!available.length) {
     const nextTime = Math.min(
-      ...keys.map(key =>
-        key.cooldown_until
-          ? new Date(key.cooldown_until).getTime()
-          : now
+      ...enabledKeys.map(key =>
+        key.cooldownUntil ? Date.parse(key.cooldownUntil) : now
       )
-    );
-
-    const wait = Math.max(
-      1,
-      Math.ceil((nextTime - now) / 1000)
     );
 
     return res.status(503).json({
       error: {
         message: "Tất cả API Key đang bị giới hạn.",
-        retry_after: wait
+        retry_after: Math.max(1, Math.ceil((nextTime - now) / 1000))
       }
     });
   }
 
   let lastError = null;
 
-  // Thử lần lượt theo thứ tự ưu tiên.
   for (const key of available) {
     let response;
 
     try {
-      response = await fetch(
-        `${GROQ_URL}/chat/completions`,
-        {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${key.api_key}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify(req.body || {}),
-          signal: AbortSignal.timeout(120000)
-        }
-      );
+      response = await fetch(`${GROQ_URL}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${key.api_key}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(req.body || {}),
+        signal: AbortSignal.timeout(120000)
+      });
     } catch (error) {
-      await updateKey(
-        key.id,
-        "network_error",
-        error.message,
-        null
-      );
-
-      await logRequest(
-        key.id,
-        502,
-        "network_error",
-        error.message
-      );
+      updateKey(key, "network_error", error.message);
+      addLog(key, 502, "network_error", error.message);
 
       lastError = {
         status: 502,
-        body: {
-          error: {
-            message: "Không thể kết nối đến Groq."
-          }
-        }
-      };
-
-      continue;
-    }
-
-    // RATE LIMIT
-    if (response.status === 429) {
-      const bodyText = await response.text();
-      const cooldown = parseRetryTime(response);
-
-      await updateKey(
-        key.id,
-        "rate_limited",
-        "HTTP 429",
-        cooldown
-      );
-
-      await logRequest(
-        key.id,
-        429,
-        "rate_limited",
-        bodyText
-      );
-
-      lastError = {
-        status: 429,
-        body: safeJson(bodyText)
+        body: { error: { message: "Không thể kết nối đến Groq." } }
       };
 
       continue;
@@ -741,77 +417,41 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res, next) => {
     const raw = await response.text();
     const body = safeJson(raw);
 
-    // KEY KHÔNG HỢP LỆ
-    if (response.status === 401) {
-      await mutateStore(data => {
-        const currentKey = data.keys.find(k => k.id === key.id);
+    if (response.status === 429) {
+      const cooldown = parseRetryTime(response);
 
-        if (currentKey) {
-          currentKey.enabled = false;
-          currentKey.last_status = "invalid";
-          currentKey.last_error = "HTTP 401";
-        }
-      });
+      updateKey(key, "rate_limited", "HTTP 429", cooldown);
+      addLog(key, 429, "rate_limited", raw);
 
-      await logRequest(
-        key.id,
-        401,
-        "invalid_key",
-        raw
-      );
-
-      lastError = {
-        status: 401,
-        body
-      };
-
+      lastError = { status: 429, body };
       continue;
     }
 
-    // CÁC LỖI KHÁC
-    if (!response.ok) {
-      await updateKey(
-        key.id,
-        "error",
-        `HTTP ${response.status}`,
-        null
-      );
+    if (response.status === 401) {
+      key.enabled = false;
+      updateKey(key, "invalid", "HTTP 401");
+      addLog(key, 401, "invalid_key", raw);
 
-      await logRequest(
-        key.id,
-        response.status,
-        "upstream_error",
-        raw
-      );
+      lastError = { status: 401, body };
+      continue;
+    }
+
+    if (!response.ok) {
+      updateKey(key, "error", `HTTP ${response.status}`);
+      addLog(key, response.status, "upstream_error", raw);
 
       return res.status(response.status).json(body);
     }
 
-    // THÀNH CÔNG
-    await updateKey(
-      key.id,
-      "ready",
-      null,
-      null
-    );
-
-    await logRequest(
-      key.id,
-      response.status,
-      "success",
-      ""
-    );
+    updateKey(key, "ready");
+    addLog(key, response.status, "success");
 
     return res.status(response.status).json(body);
   }
 
-  const status = lastError?.status || 503;
-
-  return res.status(status).json(
+  return res.status(lastError?.status || 503).json(
     lastError?.body || {
-      error: {
-        message: "Không còn API Key khả dụng."
-      }
+      error: { message: "Không còn API Key khả dụng." }
     }
   );
 });
@@ -831,29 +471,20 @@ app.use((error, req, res, next) => {
 
   if (!res.headersSent) {
     res.status(500).json({
-      error: {
-        message: "Internal server error"
-      }
+      error: { message: "Internal server error" }
     });
   }
 });
 
 // ======================================
-// START SERVER
+// START
 // ======================================
 
-initStorage()
-  .then(() => {
-    app.listen(PORT, "0.0.0.0", () => {
-      console.log("----------------------------------");
-      console.log("Groq API Manager running");
-      console.log("Port:", PORT);
-      console.log("Storage: JSON");
-      console.log("Data file:", DATA_FILE);
-      console.log("----------------------------------");
-    });
-  })
-  .catch(error => {
-    console.error("JSON storage initialization failed:", error);
-    process.exit(1);
-  });
+app.listen(PORT, "0.0.0.0", () => {
+  console.log("----------------------------------");
+  console.log("Meow Meow API running");
+  console.log("Port:", PORT);
+  console.log("Storage: Render Environment + Memory");
+  console.log("Configured Groq keys:", keys.length);
+  console.log("----------------------------------");
+});
