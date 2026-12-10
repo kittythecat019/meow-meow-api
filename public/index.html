@@ -1,0 +1,296 @@
+
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Groq API Manager</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<div class="layout">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">G</div>
+      <div>
+        <strong>Groq Manager</strong>
+        <small>API Gateway</small>
+      </div>
+    </div>
+
+    <nav>
+      <a href="#overview" class="active">Tổng quan</a>
+      <a href="#keys">Quản lý API Keys</a>
+      <a href="#logs">Lịch sử hoạt động</a>
+      <a href="#integration">Sử dụng API</a>
+    </nav>
+
+    <div class="sidebar-bottom">
+      <span class="online-dot"></span>
+      Hệ thống quản lý Key
+    </div>
+  </aside>
+
+  <main>
+
+    <header>
+      <div>
+        <span class="eyebrow">CONTROL PANEL</span>
+        <h1>Dashboard</h1>
+        <p>Quản lý và tự động luân phiên Groq API Keys.</p>
+      </div>
+
+      <button id="logoutBtn" class="btn hidden">
+        Đăng xuất
+      </button>
+    </header>
+
+    <!-- LOGIN -->
+
+    <section id="loginPanel" class="login-card">
+
+      <span class="eyebrow">ADMIN ACCESS</span>
+
+      <h2>Đăng nhập quản trị</h2>
+
+      <p>
+        Nhập mật khẩu quản trị đã cấu hình trên Render.
+      </p>
+
+      <form id="loginForm">
+        <input
+          id="password"
+          type="password"
+          placeholder="Mật khẩu quản trị"
+          required
+        >
+
+        <button class="btn primary">
+          Đăng nhập
+        </button>
+      </form>
+
+      <div id="loginError" class="error"></div>
+
+    </section>
+
+    <!-- DASHBOARD -->
+
+    <div id="appPanel" class="hidden">
+
+      <!-- OVERVIEW -->
+
+      <section id="overview" class="stats-grid">
+
+        <article class="stat">
+          <span>Tổng API Keys</span>
+          <strong id="totalKeys">0</strong>
+          <small>Đã thêm vào hệ thống</small>
+        </article>
+
+        <article class="stat">
+          <span>Key sẵn sàng</span>
+          <strong id="readyKeys" class="green">0</strong>
+          <small>Có thể nhận request</small>
+        </article>
+
+        <article class="stat">
+          <span>Đang bị giới hạn</span>
+          <strong id="limitedKeys" class="orange">0</strong>
+          <small>Đang trong cooldown</small>
+        </article>
+
+        <article class="stat">
+          <span>Requests 24 giờ</span>
+          <strong id="requestCount">0</strong>
+          <small>
+            <span id="successCount">0</span> thành công ·
+            <span id="failureCount">0</span> lỗi
+          </small>
+        </article>
+
+      </section>
+
+      <!-- API KEYS -->
+
+      <section id="keys" class="panel">
+
+        <div class="panel-head">
+          <div>
+            <span class="eyebrow">KEY POOL</span>
+            <h2>Quản lý API Keys</h2>
+            <p>Ưu tiên số nhỏ hơn sẽ được thử trước.</p>
+          </div>
+
+          <button id="showAdd" class="btn primary">
+            + Thêm API Key
+          </button>
+        </div>
+
+        <div id="addBox" class="add-box hidden">
+
+          <form id="addForm">
+
+            <label>
+              Tên hiển thị
+              <input
+                id="keyLabel"
+                placeholder="Groq Key 1"
+                maxlength="80"
+              >
+            </label>
+
+            <label>
+              Groq API Key
+              <input
+                id="apiKey"
+                type="password"
+                placeholder="gsk_..."
+                required
+                autocomplete="off"
+              >
+            </label>
+
+            <label>
+              Mức ưu tiên
+              <input
+                id="priority"
+                type="number"
+                value="1"
+                min="1"
+              >
+            </label>
+
+            <button class="btn primary">
+              Lưu API Key
+            </button>
+
+          </form>
+
+          <p class="hint">
+            API Key được lưu trong PostgreSQL.
+            Sau khi lưu, website chỉ hiển thị dạng đã ẩn.
+          </p>
+
+        </div>
+
+        <div id="keyList" class="key-list">
+          <div class="empty">Đang tải...</div>
+        </div>
+
+      </section>
+
+      <!-- LOGS -->
+
+      <section id="logs" class="panel">
+
+        <div class="panel-head">
+          <div>
+            <span class="eyebrow">ACTIVITY</span>
+            <h2>Lịch sử hoạt động</h2>
+            <p>100 sự kiện gần nhất.</p>
+          </div>
+
+          <button id="refreshBtn" class="btn">
+            Làm mới
+          </button>
+        </div>
+
+        <div class="table-wrap">
+
+          <table>
+            <thead>
+              <tr>
+                <th>Thời gian</th>
+                <th>API Key</th>
+                <th>Kết quả</th>
+                <th>HTTP</th>
+                <th>Chi tiết</th>
+              </tr>
+            </thead>
+
+            <tbody id="logsBody">
+              <tr>
+                <td colspan="5" class="empty">
+                  Chưa có dữ liệu.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+        </div>
+
+      </section>
+
+      <!-- API DOCUMENTATION -->
+
+      <section id="integration" class="panel">
+
+        <span class="eyebrow">DEVELOPER</span>
+
+        <h2>Sử dụng API Gateway</h2>
+
+        <p>
+          Sử dụng URL Render của bạn thay cho Groq API URL.
+        </p>
+
+        <div class="code-label">Endpoint</div>
+
+        <pre id="endpoint"></pre>
+
+        <button class="btn copy" data-copy="endpoint">
+          Sao chép endpoint
+        </button>
+
+        <div class="code-label">Ví dụ JavaScript</div>
+
+        <pre id="example">const response = await fetch(
+  "https://YOUR-SERVICE.onrender.com/v1/chat/completions",
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": "Bearer YOUR_GATEWAY_API_TOKEN"
+    },
+    body: JSON.stringify({
+      model: "llama-3.3-70b-versatile",
+      messages: [
+        {
+          role: "user",
+          content: "Xin chào!"
+        }
+      ]
+    })
+  }
+);
+
+const data = await response.json();
+console.log(data);</pre>
+
+        <button class="btn copy" data-copy="example">
+          Sao chép code
+        </button>
+
+        <p class="hint">
+          Không công khai Gateway API Token trong mã frontend.
+          Chỉ sử dụng token ở backend hoặc môi trường đáng tin cậy.
+        </p>
+
+      </section>
+
+    </div>
+
+    <footer>
+      Groq API Manager · Node.js · Express · PostgreSQL
+    </footer>
+
+  </main>
+
+</div>
+
+<script src="/app.js"></script>
+
+</body>
+</html>

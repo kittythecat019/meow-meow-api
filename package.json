@@ -1,0 +1,17 @@
+{
+  "name": "groq-api-manager",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Groq API Key Rotation Gateway",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^4.22.3"
+  }
+}
