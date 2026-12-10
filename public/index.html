@@ -123,59 +123,13 @@
             <h2>Quản lý API Keys</h2>
             <p>Ưu tiên số nhỏ hơn sẽ được thử trước.</p>
           </div>
-
-          <button id="showAdd" class="btn primary">
-            + Thêm API Key
-          </button>
         </div>
-
-        <div id="addBox" class="add-box hidden">
-
-          <form id="addForm">
-
-            <label>
-              Tên hiển thị
-              <input
-                id="keyLabel"
-                placeholder="Groq Key 1"
-                maxlength="80"
-              >
-            </label>
-
-            <label>
-              Groq API Key
-              <input
-                id="apiKey"
-                type="password"
-                placeholder="gsk_..."
-                required
-                autocomplete="off"
-              >
-            </label>
-
-            <label>
-              Mức ưu tiên
-              <input
-                id="priority"
-                type="number"
-                value="1"
-                min="1"
-              >
-            </label>
-
-            <button class="btn primary">
-              Lưu API Key
-            </button>
-
-          </form>
-
-          <p class="hint">
-            API Key được lưu trong PostgreSQL.
-            Sau khi lưu, website chỉ hiển thị dạng đã ẩn.
-          </p>
-
+        <div class="hint">
+  Danh sách API Key được cấu hình cố định trong
+  Render Environment bằng biến GROQ_API_KEYS.
+  Muốn thêm, xóa hoặc đổi thứ tự ưu tiên, hãy chỉnh biến này trên Render.
+  Trạng thái cooldown và thống kê được lưu tạm trong bộ nhớ.
         </div>
-
         <div id="keyList" class="key-list">
           <div class="empty">Đang tải...</div>
         </div>
@@ -283,7 +237,7 @@ console.log(data);</pre>
     </div>
 
     <footer>
-      Groq API Manager · Node.js · Express · PostgreSQL
+      Meow Meow API · Node.js · Express · Environment Variables
     </footer>
 
   </main>
