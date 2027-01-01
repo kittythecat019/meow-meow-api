@@ -1,4 +1,3 @@
-
 "use strict";
 
 require("dotenv").config();
@@ -29,7 +28,8 @@ const PROVIDERS = [
       "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/+$/, ""),
     models: list(process.env.GEMINI_MODELS ||
       "gemini-4-hydrogen,gemini-3.8-flash,gemini-3.5-flash-lite"),
-    next: 0
+    next: 0,       // Luân phiên API key
+    modelNext: 0   // Luân phiên model
   },
   {
     name: "groq",
@@ -38,7 +38,8 @@ const PROVIDERS = [
     url: GROQ_URL,
     models: list(process.env.MODEL_CHAIN ||
       "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b"),
-    next: 0
+    next: 0,       // Luân phiên API key
+    modelNext: 0   // Luân phiên model
   }
 ];
 
@@ -259,6 +260,15 @@ function isExhausted(key) {
   return key.provider.models.every(model => isCoolingDown(key, model));
 }
 
+function setCooldown(key, model, until) {
+  key.cooldowns.set(model, Math.max(until, key.cooldowns.get(model) || 0));
+}
+
+// Không để API key lọt vào log hoặc thông báo lỗi.
+function redact(key, text) {
+  return String(text || "").split(key.api_key).join("***");
+}
+
 function updateKey(key, status, error = null) {
   key.status = status;
   key.lastError = error;
@@ -458,14 +468,20 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
 
   for (const provider of routeProviders) {
     const own = enabledKeys.filter(key => key.provider === provider);
-    if (!own.length) continue;
+    if (!own.length || !provider.models.length) continue;
 
     // Luân phiên API key.
     const start = provider.next++ % own.length;
     const rotated = [...own.slice(start), ...own.slice(0, start)];
 
-    // Luân phiên model theo thứ tự cấu hình.
-    for (const model of provider.models) {
+    // Luân phiên model theo từng request.
+    const modelStart = provider.modelNext++ % provider.models.length;
+    const models = [
+      ...provider.models.slice(modelStart),
+      ...provider.models.slice(0, modelStart)
+    ];
+
+    for (const model of models) {
       for (const key of rotated) {
         attempts.push({ model, key });
       }
@@ -475,10 +491,28 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
   // Loại bỏ task trước khi gửi request đến nhà cung cấp.
   const { task: _task, ...upstreamBody } = req.body || {};
 
+  // Tổng thời gian phải ngắn hơn timeout 120 giây của server Katty.
+  const deadline = Date.now() + 110000;
+
   for (const { model, key } of attempts) {
+    const remaining = deadline - Date.now();
+    if (remaining < 5000) break;
     if (!key.enabled || isCoolingDown(key, model)) continue;
 
+    // Ghi nhận lỗi để trả về nếu không còn lựa chọn nào thành công.
+    const fail = (status, detail) => {
+      lastError = {
+        status,
+        body: {
+          error: {
+            message: `${key.provider.label} (${model}): ${detail.slice(0, 500)}`
+          }
+        }
+      };
+    };
+
     let response;
+    let raw;
 
     try {
       response = await fetch(`${key.provider.url}/chat/completions`, {
@@ -491,48 +525,45 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
           ...upstreamBody,
           model
         }),
-        signal: AbortSignal.timeout(120000)
+        signal: AbortSignal.timeout(Math.min(45000, remaining))
       });
+
+      raw = redact(key, await response.text());
     } catch (error) {
-      updateKey(key, "network_error", error.message);
-      addLog(key, 502, "network_error", error.message);
+      const timedOut = error?.name === "TimeoutError";
+      const detail = timedOut
+        ? "Quá thời gian chờ"
+        : redact(key, error?.message || "Lỗi mạng");
 
-      lastError = {
-        status: 502,
-        body: {
-          error: {
-            message: `Không thể kết nối đến ${key.provider.label}.`
-          }
-        }
-      };
-
+      setCooldown(key, model, Date.now() + 15000);
+      updateKey(key, "network_error", detail);
+      addLog(key, timedOut ? 504 : 502, "network_error", `${model}: ${detail}`);
+      fail(timedOut ? 504 : 502, detail);
       continue;
     }
 
-    const raw = await response.text();
     let body = safeJson(raw);
-
     if (Array.isArray(body)) body = body[0];
+
+    const detail = String(
+      body?.error?.message || raw || `HTTP ${response.status}`
+    );
 
     // Rate limit: đưa model vào cooldown rồi thử lựa chọn tiếp theo.
     if (response.status === 429) {
-      const cooldown = key.provider.name === "gemini"
+      const until = key.provider.name === "gemini"
         ? geminiRetryTime(response, raw)
         : parseRetryTime(response, body?.error?.message);
 
-      key.cooldowns.set(
-        model,
-        Math.max(cooldown, key.cooldowns.get(model) || 0)
-      );
-
+      setCooldown(key, model, until);
       updateKey(key, "rate_limited", "HTTP 429");
       addLog(key, 429, "rate_limited", `${model}: ${raw}`);
-
-      lastError = { status: 429, body };
+      fail(429, detail);
       continue;
     }
 
     // API key không hợp lệ.
+    // Trả 502 để Katty không nhầm với lỗi hết phiên (401).
     if (
       response.status === 401 ||
       /API key not valid|API_KEY_INVALID/.test(raw)
@@ -540,21 +571,21 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
       key.enabled = false;
       updateKey(key, "invalid", "HTTP 401");
       addLog(key, 401, "invalid_key", raw);
-
-      lastError = { status: 401, body };
+      fail(502, `API key "${key.label}" không hợp lệ`);
       continue;
     }
 
     // Lỗi khác: thử model/key/provider tiếp theo.
     if (!response.ok) {
-      updateKey(key, "error", `HTTP ${response.status}`);
+      // 503: model quá tải, chờ 30 giây. Lỗi máy chủ khác: 15 giây.
+      if (response.status >= 500) {
+        const wait = response.status === 503 ? 30000 : 15000;
+        setCooldown(key, model, Date.now() + wait);
+      }
+
+      updateKey(key, "error", `HTTP ${response.status}: ${detail.slice(0, 300)}`);
       addLog(key, response.status, "upstream_error", `${model}: ${raw}`);
-
-      lastError = {
-        status: response.status,
-        body
-      };
-
+      fail(response.status === 403 ? 502 : response.status, detail);
       continue;
     }
 
@@ -576,12 +607,14 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
     )
   ).filter(until => until > Date.now());
 
+  const retryAfter = times.length
+    ? Math.ceil((Math.min(...times) - Date.now()) / 1000)
+    : 1;
+
   return res.status(503).json({
     error: {
-      message: "Tất cả API Key của chế độ này đang bị giới hạn.",
-      retry_after: times.length
-        ? Math.ceil((Math.min(...times) - Date.now()) / 1000)
-        : 1
+      message: `Mọi model đang bị giới hạn hoặc quá tải, thử lại sau ${retryAfter} giây.`,
+      retry_after: retryAfter
     }
   });
 });
