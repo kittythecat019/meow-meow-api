@@ -428,15 +428,12 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
   }
 
   const requested = req.body?.model;
-  const auto = !requested || requested === "auto";
+  const auto = true;
 
   let lastError = null;
   const attempts = [];
 
   for (const provider of PROVIDERS) {
-    const isGeminiModel = /^(gemini|gemma)/i.test(String(requested));
-    if (!auto && isGeminiModel !== (provider.name === "gemini")) continue;
-
     const own = enabledKeys.filter(key => key.provider === provider);
     if (!own.length) continue;
 
