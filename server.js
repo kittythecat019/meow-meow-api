@@ -410,6 +410,7 @@ app.get("/admin/logs", adminAuth, (req, res) => {
 // ROTATION ENGINE: GEMINI -> GROQ
 // ======================================
 
+
 app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
   if (req.body?.stream === true) {
     return res.status(400).json({
@@ -419,32 +420,60 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
     });
   }
 
-  const enabledKeys = keys.filter(key => key.enabled);
+  // Chỉ chấp nhận hai chế độ.
+  // Mặc định là chat để các client cũ không vô tình gọi Gemini.
+  const task = req.body?.task || "chat";
 
-  if (!enabledKeys.length) {
-    return res.status(503).json({
-      error: { message: "Không có API Key đang bật." }
+  if (!["chat", "code"].includes(task)) {
+    return res.status(400).json({
+      error: {
+        message: 'task chỉ được là "chat" hoặc "code".'
+      }
     });
   }
 
-  const requested = req.body?.model;
-  const auto = true;
+  // Chat: chỉ Groq.
+  // Code: Gemini trước, Groq dự phòng.
+  const routeProviders = task === "code"
+    ? PROVIDERS
+    : PROVIDERS.filter(provider => provider.name === "groq");
+
+  // Chỉ lấy API key thuộc nhà cung cấp được phép dùng.
+  const enabledKeys = keys.filter(key =>
+    key.enabled && routeProviders.includes(key.provider)
+  );
+
+  if (!enabledKeys.length) {
+    return res.status(503).json({
+      error: {
+        message: task === "chat"
+          ? "Không có Groq API Key đang bật."
+          : "Không có Gemini hoặc Groq API Key đang bật."
+      }
+    });
+  }
 
   let lastError = null;
   const attempts = [];
 
-  for (const provider of PROVIDERS) {
+  for (const provider of routeProviders) {
     const own = enabledKeys.filter(key => key.provider === provider);
     if (!own.length) continue;
 
-    // Chia đều: mỗi request bắt đầu từ key kế tiếp.
+    // Luân phiên API key.
     const start = provider.next++ % own.length;
     const rotated = [...own.slice(start), ...own.slice(0, start)];
 
-    for (const model of auto ? provider.models : [requested]) {
-      for (const key of rotated) attempts.push({ model, key });
+    // Luân phiên model theo thứ tự cấu hình.
+    for (const model of provider.models) {
+      for (const key of rotated) {
+        attempts.push({ model, key });
+      }
     }
   }
+
+  // Loại bỏ task trước khi gửi request đến nhà cung cấp.
+  const { task: _task, ...upstreamBody } = req.body || {};
 
   for (const { model, key } of attempts) {
     if (!key.enabled || isCoolingDown(key, model)) continue;
@@ -458,7 +487,10 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
           Authorization: `Bearer ${key.api_key}`,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ ...req.body, model }),
+        body: JSON.stringify({
+          ...upstreamBody,
+          model
+        }),
         signal: AbortSignal.timeout(120000)
       });
     } catch (error) {
@@ -467,7 +499,11 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
 
       lastError = {
         status: 502,
-        body: { error: { message: `Không thể kết nối đến ${key.provider.label}.` } }
+        body: {
+          error: {
+            message: `Không thể kết nối đến ${key.provider.label}.`
+          }
+        }
       };
 
       continue;
@@ -475,14 +511,20 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
 
     const raw = await response.text();
     let body = safeJson(raw);
+
     if (Array.isArray(body)) body = body[0];
 
+    // Rate limit: đưa model vào cooldown rồi thử lựa chọn tiếp theo.
     if (response.status === 429) {
       const cooldown = key.provider.name === "gemini"
         ? geminiRetryTime(response, raw)
         : parseRetryTime(response, body?.error?.message);
 
-      key.cooldowns.set(model, Math.max(cooldown, key.cooldowns.get(model) || 0));
+      key.cooldowns.set(
+        model,
+        Math.max(cooldown, key.cooldowns.get(model) || 0)
+      );
+
       updateKey(key, "rate_limited", "HTTP 429");
       addLog(key, 429, "rate_limited", `${model}: ${raw}`);
 
@@ -490,8 +532,11 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
       continue;
     }
 
-    // Gemini báo key sai bằng HTTP 400.
-    if (response.status === 401 || /API key not valid|API_KEY_INVALID/.test(raw)) {
+    // API key không hợp lệ.
+    if (
+      response.status === 401 ||
+      /API key not valid|API_KEY_INVALID/.test(raw)
+    ) {
       key.enabled = false;
       updateKey(key, "invalid", "HTTP 401");
       addLog(key, 401, "invalid_key", raw);
@@ -500,36 +545,40 @@ app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
       continue;
     }
 
+    // Lỗi khác: thử model/key/provider tiếp theo.
     if (!response.ok) {
       updateKey(key, "error", `HTTP ${response.status}`);
       addLog(key, response.status, "upstream_error", `${model}: ${raw}`);
 
-      // Chế độ auto: lỗi nào cũng thử lựa chọn tiếp theo.
-      if (auto) {
-        lastError = { status: response.status, body };
-        continue;
-      }
+      lastError = {
+        status: response.status,
+        body
+      };
 
-      return res.status(response.status).json(body);
+      continue;
     }
 
+    // Thành công.
     updateKey(key, "ready");
     addLog(key, response.status, "success", model);
 
     return res.status(response.status).json(body);
   }
 
-  if (lastError) return res.status(lastError.status).json(lastError.body);
+  if (lastError) {
+    return res.status(lastError.status).json(lastError.body);
+  }
 
-  // Không gọi API lần nào: mọi lựa chọn đều đang chờ.
+  // Tất cả lựa chọn của chế độ hiện tại đều đang cooldown.
   const times = enabledKeys.flatMap(key =>
-    (auto ? key.provider.models : [requested])
-      .map(model => key.cooldowns.get(model) || 0)
+    key.provider.models.map(model =>
+      key.cooldowns.get(model) || 0
+    )
   ).filter(until => until > Date.now());
 
   return res.status(503).json({
     error: {
-      message: "Tất cả API Key đang bị giới hạn.",
+      message: "Tất cả API Key của chế độ này đang bị giới hạn.",
       retry_after: times.length
         ? Math.ceil((Math.min(...times) - Date.now()) / 1000)
         : 1
