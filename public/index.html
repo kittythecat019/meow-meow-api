@@ -201,6 +201,7 @@
         <div class="code-label">Ví dụ JavaScript</div>
 
         <pre id="example">
+
 const BASE_URL = "https://meow-meow-api.onrender.com/v1";
 const API_TOKEN = "api-key";
 
@@ -213,14 +214,15 @@ async function chat(userMessage) {
         },
         body: JSON.stringify({
             model: "auto",
+            task: "chat",("chat" dùng model nhanh ,có thể đổi thành "code" để dùng model mạnh hơn)
             messages: [
                 {
                     role: "system",
-                    content: "Bạn là một trợ lý AI thông minh(có thể thay đổi)"
+                    content: "Bạn là một trợ lý AI thông minh (có thể thay đổi)"
                 },
                 {
                     role: "user",
-                    content: "tin từ người dùng"
+                    content: userMessage
                 }
             ],
             temperature: 0.7,
