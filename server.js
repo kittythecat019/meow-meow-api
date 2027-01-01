@@ -109,6 +109,78 @@ app.disable("x-powered-by");
 app.use(express.json({ limit: "2mb" }));
 
 // ======================================
+// ANTI-SPAM / RATE LIMIT
+// ======================================
+
+const GATEWAY_LIMIT =
+  Number(process.env.GATEWAY_RATE_LIMIT_PER_MINUTE) || 300;
+
+const ADMIN_LOGIN_LIMIT =
+  Number(process.env.ADMIN_LOGIN_LIMIT_PER_5_MINUTES) || 10;
+
+const gatewayHits = new Map();
+const adminLoginHits = new Map();
+
+function getClientIp(req) {
+  return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+function rateLimit(map, limit, windowMs, message) {
+  return (req, res, next) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+
+    let entry = map.get(ip);
+
+    if (!entry || now >= entry.resetAt) {
+      entry = {
+        count: 0,
+        resetAt: now + windowMs
+      };
+
+      map.set(ip, entry);
+    }
+
+    entry.count++;
+
+    if (entry.count > limit) {
+      const wait = Math.max(
+        1,
+        Math.ceil((entry.resetAt - now) / 1000)
+      );
+
+      console.warn(
+        `[RateLimit] ${ip} | ${req.path} | ${entry.count}`
+      );
+
+      res.set("Retry-After", String(wait));
+
+      return res.status(429).json({
+        error: {
+          message: `${message} Thử lại sau ${wait} giây.`,
+          retry_after: wait
+        }
+      });
+    }
+
+    next();
+  };
+}
+
+// Dọn bộ đếm hết hạn.
+setInterval(() => {
+  const now = Date.now();
+
+  for (const map of [gatewayHits, adminLoginHits]) {
+    for (const [ip, entry] of map) {
+      if (now >= entry.resetAt) {
+        map.delete(ip);
+      }
+    }
+  }
+}, 60000).unref();
+
+// ======================================
 // AUTHENTICATION
 // ======================================
 
@@ -292,7 +364,15 @@ app.get("/health", (req, res) => {
 // ADMIN LOGIN
 // ======================================
 
-app.post("/admin/login", (req, res) => {
+app.post(
+  "/admin/login",
+  rateLimit(
+    adminLoginHits,
+    ADMIN_LOGIN_LIMIT,
+    5 * 60 * 1000,
+    "Bạn đăng nhập quá nhiều lần."
+  ),
+  (req, res) => {
   const password = req.body?.password;
 
   if (!password || !safeEqual(password, ADMIN_PASSWORD)) {
@@ -421,7 +501,16 @@ app.get("/admin/logs", adminAuth, (req, res) => {
 // ======================================
 
 
-app.post("/v1/chat/completions", gatewayAuth, async (req, res) => {
+app.post(
+  "/v1/chat/completions",
+  gatewayAuth,
+  rateLimit(
+    gatewayHits,
+    GATEWAY_LIMIT,
+    60000,
+    "Gateway đang giới hạn số lượng request."
+  ),
+  async (req, res) => {
   if (req.body?.stream === true) {
     return res.status(400).json({
       error: {
