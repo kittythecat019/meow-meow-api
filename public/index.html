@@ -212,7 +212,7 @@ async function chat(userMessage) {
             "Content-Type": "application/json"
         },
         body: JSON.stringify({
-            model: "openai/gpt-oss-120b",
+            model: "auto",
             messages: [
                 {
                     role: "system",
